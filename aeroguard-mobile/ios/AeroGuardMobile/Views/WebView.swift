@@ -21,16 +21,99 @@ struct WebView: UIViewRepresentable {
         configuration.defaultWebpagePreferences = preferences
 
         // Keep concurrent geolocation requests separate and honor their timeouts.
+        // Also publish the primary station feed for sites that do not yet post airQualityData.
+        // The current website build is one of those sites. Search and nearby feeds are not primary.
         let scriptSource = """
             (() => {
                 const pending = new Map();
                 let nextId = 0;
+                let expectPrimaryStation = false;
+                const originalFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
+
+                const finite = (value) => {
+                    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+                    if (typeof value !== 'string') return null;
+                    const trimmed = value.trim();
+                    if (!/^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(trimmed)) return null;
+                    const number = Number(trimmed);
+                    return Number.isFinite(number) ? number : null;
+                };
+                const positiveId = (value) => {
+                    const number = finite(value);
+                    return number !== null && number > 0 && number < Number.MAX_SAFE_INTEGER && Math.round(number) === number
+                        ? number : null;
+                };
+                const validOffset = (value) => {
+                    if (typeof value !== 'string') return null;
+                    const match = value.match(/^([+-])([0-9]{2}):?([0-9]{2})$/);
+                    if (!match) return null;
+                    const hours = Number(match[2]);
+                    const minutes = Number(match[3]);
+                    if (hours > 14 || minutes >= 60 || (hours === 14 && minutes !== 0)) return null;
+                    return match[1] + match[2] + ':' + match[3];
+                };
+                const sourceTimestamp = (time) => {
+                    if (!time || typeof time !== 'object') return null;
+                    const offset = validOffset(time.tz);
+                    const local = typeof time.s === 'string' ? time.s.replace(' ', 'T') : '';
+                    const timestamp = typeof time.iso === 'string' && /(?:Z|[+-][0-9]{2}:?[0-9]{2})$/i.test(time.iso)
+                        ? time.iso : (offset && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}/.test(local) ? local + offset : '');
+                    const match = timestamp.match(/^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:[.][0-9]+)?)?(Z|[+-][0-9]{2}:?[0-9]{2})$/i);
+                    if (!match) return null;
+                    const year = Number(match[1]);
+                    const month = Number(match[2]);
+                    const day = Number(match[3]);
+                    const hour = Number(match[4]);
+                    const minute = Number(match[5]);
+                    const second = match[6] === undefined ? 0 : Number(match[6]);
+                    const probe = new Date(Date.UTC(year, month - 1, day));
+                    if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 || probe.getUTCDate() !== day) return null;
+                    if (hour > 23 || minute > 59 || second > 59) return null;
+                    const instant = Date.parse(timestamp);
+                    if (!Number.isFinite(instant) || instant > Date.now() + 5 * 60 * 1000) return null;
+                    return timestamp;
+                };
+                const publishPrimary = async (response, url) => {
+                    if (window.__aeroGuardOfficialBridge || !expectPrimaryStation) return;
+                    if (!/[/]feed[/](?:here[/]|geo:|@[0-9]+[/])/.test(url)) return;
+                    let body;
+                    try { body = await response.clone().json(); } catch (error) { return; }
+                    if (!body || body.status !== 'ok' || !body.data || typeof body.data !== 'object') return;
+                    const station = body.data;
+                    const city = station.city || {};
+                    const geo = city.geo || [];
+                    const aqi = finite(station.aqi);
+                    const stationId = positiveId(station.idx);
+                    const latitude = finite(geo[0]);
+                    const longitude = finite(geo[1]);
+                    const location = typeof city.name === 'string' ? city.name.trim() : '';
+                    const observedAt = sourceTimestamp(station.time);
+                    if (aqi === null || aqi < 0 || aqi > 10000 || stationId === null || !location ||
+                        latitude === null || longitude === null || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 ||
+                        !observedAt) return;
+                    const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.airQualityData;
+                    if (!handler || typeof handler.postMessage !== 'function') return;
+                    expectPrimaryStation = false;
+                    handler.postMessage({aqi: aqi, stationId: stationId, location: location, observedAt: observedAt, latitude: latitude, longitude: longitude});
+                };
+                if (originalFetch) {
+                    window.fetch = async function(input, init) {
+                        const response = await originalFetch(input, init);
+                        try {
+                            const url = typeof input === 'string' ? input : (input && input.url) || '';
+                            await publishPrimary(response, String(url));
+                        } catch (error) {}
+                        return response;
+                    };
+                }
+
                 window.aeroGuardLocationResult = (ids, position, failure) => {
                     ids.forEach(id => {
                         const request = pending.get(id);
                         if (!request) return;
                         pending.delete(id);
                         clearTimeout(request.timer);
+                        if (!window.__aeroGuardOfficialBridge) expectPrimaryStation = true;
                         if (failure) {
                             if (request.error) request.error(failure);
                         } else {
@@ -143,58 +226,27 @@ struct WebView: UIViewRepresentable {
             }
         }
 
-        private struct AirQualityMessage: Decodable {
-            let aqi: Double
-            let stationId: Int
-            let location: String
-            let observedAt: String
-            let latitude: Double
-            let longitude: Double
-        }
-
         private func saveAirQuality(_ body: Any) {
-            guard let body = body as? [String: Any], JSONSerialization.isValidJSONObject(body),
-                let data = try? JSONSerialization.data(withJSONObject: body),
-                let measurement = try? JSONDecoder().decode(AirQualityMessage.self, from: data),
-                measurement.aqi.isFinite, measurement.aqi >= 0, measurement.aqi <= 10_000,
-                measurement.stationId > 0,
-                CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(
-                    latitude: measurement.latitude, longitude: measurement.longitude))
-            else { return }
-
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            var observationDate = formatter.date(from: measurement.observedAt)
-            if observationDate == nil {
-                formatter.formatOptions = [.withInternetDateTime]
-                observationDate = formatter.date(from: measurement.observedAt)
-            }
-            let stationName = measurement.location.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !stationName.isEmpty,
-                let observationDate,
-                observationDate.timeIntervalSince1970 > 0,
-                observationDate.timeIntervalSinceNow <= 5 * 60,
+            guard let body = body as? [String: Any],
+                let record = AirQualitySnapshot.record(from: body),
+                let stationName = record["location"] as? String,
+                let aqi = record["aqi"] as? Double,
                 let defaults = UserDefaults(suiteName: AppConfig.appGroupId)
             else { return }
 
             // One record prevents a station name and an AQI from different observations mixing.
-            let record: [String: Any] = [
-                "aqi": measurement.aqi,
-                "stationId": measurement.stationId,
-                "location": stationName,
-                "observedAt": observationDate.timeIntervalSince1970,
-                "latitude": measurement.latitude,
-                "longitude": measurement.longitude,
-            ]
             if let previous = defaults.dictionary(forKey: "currentAirQualityObservation"),
                 NSDictionary(dictionary: previous).isEqual(to: record)
             { return }
             defaults.set(record, forKey: "currentAirQualityObservation")
             defaults.set(stationName, forKey: "currentLocation")
-            AnalyticsManager.shared.trackAQIUpdated(aqi: Int(measurement.aqi.rounded()), city: stationName)
+            // The widget extension reads this suite from another process. Flush before reload
+            // or WidgetKit can snapshot the previous empty value and keep it.
+            defaults.synchronize()
+            AnalyticsManager.shared.trackAQIUpdated(aqi: Int(aqi.rounded()), city: stationName)
             AnalyticsManager.shared.trackCityUpdated(city: stationName, source: "station")
             NotificationCenter.default.post(name: .aeroGuardCityUpdated, object: nil)
-            WidgetCenter.shared.reloadAllTimelines()
+            WidgetCenter.shared.reloadTimelines(ofKind: "AeroGuardWidget")
         }
 
         // MARK: - CLLocationManagerDelegate

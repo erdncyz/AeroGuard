@@ -9,6 +9,9 @@ const source = join(root, 'ios/AeroGuardWidget/WidgetStationRefresher.swift');
 const temporary = mkdtempSync(join(tmpdir(), 'aeroguard-widget-refresh-'));
 const tests = String.raw`
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 final class MemoryDefaults: UserDefaults {
     var records: [String: Any] = [:]
@@ -71,7 +74,7 @@ struct Checks {
             expect(update["aqi"] as? Double == 0, "Measured zero must remain zero")
             expect(update["observedAt"] as? Double == 1_795_255_200, "Must preserve 10:00 UTC source time")
             expect(update["location"] as? String == "Updated station", "Name and value must share the same record")
-            expect(before.isEqual(to: defaults.dictionary(forKey: appKey)!), "Widget must never overwrite authoritative app record")
+            expect(before.isEqual(NSDictionary(dictionary: defaults.dictionary(forKey: appKey)!)), "Widget must never overwrite authoritative app record")
         }
 
         await run("no saved station or API key makes no network request") {
@@ -98,7 +101,7 @@ struct Checks {
             await WidgetStationRefresher.refreshLastStation(defaults: defaults, apiToken: "test-key", now: now) { _ in
                 throw URLError(.timedOut)
             }
-            expect(previous.isEqual(to: defaults.dictionary(forKey: widgetKey)!), "Errors must not create fresh-looking data")
+            expect(previous.isEqual(NSDictionary(dictionary: defaults.dictionary(forKey: widgetKey)!)), "Errors must not create fresh-looking data")
         }
 
         await run("invalid AQI and provider errors remain unavailable") {

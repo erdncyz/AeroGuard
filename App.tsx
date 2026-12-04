@@ -18,6 +18,12 @@ import AQIHistoryChart from './components/AQIHistoryChart';
 import AppDownloadPage from './components/AppDownloadPage';
 import SwimmingQualityPanel from './components/SwimmingQualityPanel';
 
+// The native WebView also watches WAQI fetches for older published bundles that never
+// post airQualityData. Once this bundle is running, only stationData may update the widget.
+if (typeof window !== 'undefined') {
+  (window as Window & { __aeroGuardOfficialBridge?: boolean }).__aeroGuardOfficialBridge = true;
+}
+
 type LocationContext = { source: 'gps'; lat: number; lng: number; accuracy: number } | { source: 'ip' };
 
 const App: React.FC = () => {
