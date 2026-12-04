@@ -22,6 +22,6 @@ Ana ekrandaki küçük ve orta boyutlar da desteklenmeye devam eder. Yerleşik W
 npm --prefix aeroguard-mobile run test:data
 ```
 
-Kontroller geçti: GPS köprüsü ve gerçek widget sağlayıcısının veri/zaman çizelgesi testleri; ayrıca gerçek Swift yenileme koduyla **11 kontrollü API senaryosu**. Bunlar sıfır/eksik/eski ölçüm ayrımını, zaman çizelgesi yenilemesini, ayrı istasyon kayıtlarının karışmamasını ve ağ hatalarını sınar. Yeni görünümler, yapılandırma, rehber ve yenileme servisi iOS 18.6 hedefiyle SDK tip kontrolünden geçti. Gerçek cihazdaki kilit ekranı yerleşimi ve iOS'un fiilî yenileme zamanlaması ayrıca doğrulanmalıdır.
+Kontroller geçti: GPS köprüsü, birincil istasyon köprüsü ve gerçek widget sağlayıcısının veri/zaman çizelgesi testleri; ayrıca gerçek Swift yenileme koduyla **11 kontrollü API senaryosu**. Bunlar sıfır/eksik/eski ölçüm ayrımını, zaman çizelgesi yenilemesini, ayrı istasyon kayıtlarının karışmamasını ve ağ hatalarını sınar. Yeni görünümler, yapılandırma, rehber ve yenileme servisi iOS 18.6 hedefiyle SDK tip kontrolünden geçti. Gerçek cihazdaki kilit ekranı yerleşimi ve iOS'un fiilî yenileme zamanlaması ayrıca doğrulanmalıdır.
 
-Değişiklikler yerel kaynak kodundadır. Kullanıcı cihazlarına gelmesi için önceki web veri köprüsü değişikliğiyle birlikte web ve iOS sürümleri yayınlanmalıdır.
+Uygulama, açık olan sitede `airQualityData` köprüsü varsa onu kullanır. Yayınlanmış sitede bu köprü yoksa, konum isteğinden gelen ilk istasyon yanıtını aynı kayda yazar; arama ve yakın istasyon yanıtları widget kaydını değiştirmez. Yeni web sürümü yayınlandığında resmi köprü geçerlidir. Widget'ın kendi WAQI yenilemesi ancak bu kayıt yazıldıktan sonra çalışır.

@@ -128,11 +128,7 @@ struct AeroGuardWidgetEntryView: View {
 
     var body: some View {
         familyContent
-            .containerBackground(for: .widget) {
-                if family == .systemSmall || family == .systemMedium {
-                    Color(uiColor: .systemBackground)
-                }
-            }
+            .containerBackground(.fill.tertiary, for: .widget)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityText)
     }

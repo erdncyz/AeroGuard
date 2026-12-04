@@ -257,6 +257,12 @@ test('choosing a nearby station opens its detail without overwriting primary loc
   assert.equal(h.api.locationContext.lat, 41);
   assert.ok(h.bridgeMessages.length >= 1);
   assert.ok(h.bridgeMessages.every(message => message.stationId === 1));
+  const published = h.bridgeMessages.at(-1);
+  assert.equal(published.aqi, h.api.stationData.aqi);
+  assert.equal(published.location, h.api.stationData.city.name);
+  assert.equal(published.observedAt, h.api.stationData.time.iso);
+  assert.equal(published.latitude, h.api.stationData.city.geo[0]);
+  assert.equal(published.longitude, h.api.stationData.city.geo[1]);
   h.dispose();
 });
 
