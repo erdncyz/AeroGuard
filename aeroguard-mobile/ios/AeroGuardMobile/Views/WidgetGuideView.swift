@@ -93,8 +93,8 @@ struct WidgetGuideView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Label("Güncel veriyi nasıl takip eder?", systemImage: "arrow.triangle.2.circlepath")
                             .font(.subheadline.bold())
-                        Text("Uygulama kapalıyken de son istasyonun verisi yenilenebilir. Yaklaşık 30 dakikalık yenileme istenir; gerçek zamanlamayı iOS belirler.")
-                        Text("Widget'taki saat, istasyonun ölçüm saatidir. Ölçüm 3 saatten eskiyse “Veri eski”, henüz ölçüm yoksa “Veri yok” görünür.")
+                        Text("Uygulama kapalıyken de son istasyonun verisi yenilenebilir. Yaklaşık 20 dakikalık yenileme istenir; gerçek zamanlamayı iOS belirler.")
+                        Text("Widget'taki saat, istasyonun ölçüm saatidir. Son gerçek AQI ölçüm zamanıyla birlikte görünür. Henüz ölçüm yoksa “Veri yok” görünür.")
                     }
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

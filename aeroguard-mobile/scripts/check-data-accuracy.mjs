@@ -188,14 +188,14 @@ ${provider}
         entry = await provider.snapshot(for: config, in: context)
         precondition(entry.aqi == 0 && entry.status == "İyi" && entry.location == "İstanbul")
         let timeline = await provider.timeline(for: config, in: context)
-        precondition(timeline.entries.count == 2 && timeline.entries[1].aqi == nil && timeline.entries[1].status == "Veri eski")
+        precondition(timeline.entries.count == 1 && timeline.entries[0].aqi == 0 && timeline.entries[0].status == "İyi")
         precondition(WidgetStationRefresher.calls == 1)
         if case .after(let reload) = timeline.policy {
-            precondition(reload.timeIntervalSinceNow > 29 * 60 && reload.timeIntervalSinceNow <= 30 * 60)
+            precondition(reload.timeIntervalSinceNow > 19 * 60 && reload.timeIntervalSinceNow <= 20 * 60)
         }
         MemoryDefaults.record = ["stationId": 1, "aqi": 45.0, "location": "Ankara", "observedAt": Date().addingTimeInterval(-4 * 3600).timeIntervalSince1970]
         entry = await provider.snapshot(for: config, in: context)
-        precondition(entry.aqi == nil && entry.status == "Veri eski" && entry.observedAt != nil)
+        precondition(entry.aqi == 45 && entry.status == "İyi" && entry.observedAt != nil && entry.location == "Ankara")
         MemoryDefaults.record = ["stationId": 1, "aqi": 45.0, "location": "Ankara"]
         entry = await provider.snapshot(for: config, in: context)
         precondition(entry.aqi == nil && entry.status == "Veri yok")
@@ -209,7 +209,7 @@ ${provider}
         precondition(entry.aqi == 0 && entry.location == "İstanbul" && entry.observedAt?.timeIntervalSince1970 == freshTime)
         MemoryDefaults.widgetRecord = ["stationId": 2, "aqi": 190.0, "location": "Ankara", "observedAt": freshTime]
         entry = await provider.snapshot(for: config, in: context)
-        precondition(entry.aqi == 45 && entry.location == "İstanbul")
+        precondition(entry.aqi == 190 && entry.status == "Sağlıksız" && entry.location == "Ankara")
         MemoryDefaults.widgetRecord = ["stationId": 1, "aqi": -1.0, "location": "İstanbul", "observedAt": freshTime]
         entry = await provider.snapshot(for: config, in: context)
         precondition(entry.aqi == 45)
@@ -255,6 +255,7 @@ ${provider}
         entry = await provider.snapshot(for: config, in: context)
         precondition(entry.aqi == 83 && entry.status == "Orta" && entry.location == "Kadıköy", "Provider dropped a fresh saved station")
         precondition(abs((entry.observedAt?.timeIntervalSince1970 ?? 0) - recent.timeIntervalSince1970) < 1, "Provider changed the source time")
+        MemoryDefaults.widgetRecord = nil
         let staleInstant = Date().addingTimeInterval(-4 * 3600)
         let staleMessage: [String: Any] = [
             "aqi": 83, "stationId": 9, "location": "Kadıköy",
@@ -264,12 +265,11 @@ ${provider}
         let staleData = try! JSONSerialization.data(withJSONObject: staleRecord)
         MemoryDefaults.record = try! JSONSerialization.jsonObject(with: staleData) as? [String: Any]
         entry = await provider.snapshot(for: config, in: context)
-        precondition(entry.aqi == nil && entry.status == "Veri eski" && entry.location == "Kadıköy", "Stale saved station was shown as current")
+        precondition(entry.aqi == 83 && entry.status == "Orta" && entry.location == "Kadıköy", "An old real AQI was hidden")
         precondition(abs((entry.observedAt?.timeIntervalSince1970 ?? 0) - staleInstant.timeIntervalSince1970) < 1, "Stale source time was rewritten")
         precondition(WidgetStationRefresher.calls == 1, "Parsing a snapshot must not request the network")
-        print("PASS: widget missing/zero/stale/invalid data, source timestamp and scheduled expiry")
-        print("PASS: timeline requests independent refresh; snapshots preserve the latest valid matching-station observation")
-        print("PASS: provider returns the saved station, including zero and offset timestamps, and hides stale AQI")
+        print("PASS: widget shows the last real AQI at any age and Veri yok only when nothing is stored")
+        print("PASS: timeline requests a refresh within 20 minutes and keeps the newest real measurement")
     }
 }
 `;
