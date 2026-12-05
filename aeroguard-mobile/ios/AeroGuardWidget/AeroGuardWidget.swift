@@ -9,8 +9,6 @@ import SwiftUI
 import WidgetKit
 
 struct Provider: AppIntentTimelineProvider {
-    private let maximumObservationAge: TimeInterval = 3 * 60 * 60
-
     func placeholder(in context: Context) -> SimpleEntry {
         SimpleEntry(date: Date(), aqi: nil, status: "Veri yok", location: "Konum bekleniyor",
                     observedAt: nil, configuration: ConfigurationAppIntent())
@@ -24,16 +22,8 @@ struct Provider: AppIntentTimelineProvider {
         await WidgetStationRefresher.refreshLastStation()
         let now = Date()
         let current = entry(for: configuration, at: now)
-        var entries = [current]
-        // Expire the displayed observation even if iOS delays the next network refresh.
-        if current.aqi != nil, let observationDate = current.observedAt {
-            let expiration = observationDate.addingTimeInterval(maximumObservationAge + 1)
-            entries.append(SimpleEntry(date: expiration, aqi: nil, status: "Veri eski",
-                                       location: current.location, observedAt: observationDate,
-                                       configuration: configuration))
-        }
-        // This is a requested reload time; WidgetKit controls the actual schedule.
-        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(30 * 60)))
+        // Requested reload only. iOS chooses the actual time, and an old reading stays visible.
+        return Timeline(entries: [current], policy: .after(now.addingTimeInterval(20 * 60)))
     }
 
     private struct CachedObservation: Decodable {
@@ -60,17 +50,15 @@ struct Provider: AppIntentTimelineProvider {
         let defaults = UserDefaults(suiteName: "group.com.aeroguardios.app")
         let appRecord = defaults?.dictionary(forKey: "currentAirQualityObservation")
         var observation = validObservation(appRecord, at: date)
-        if let appObservation = observation,
-            let widgetObservation = validObservation(defaults?.dictionary(forKey: "widgetAirQualityObservation"), at: date),
-            widgetObservation.stationId == appObservation.stationId,
-            widgetObservation.observedAt >= appObservation.observedAt
+        if let widgetObservation = validObservation(defaults?.dictionary(forKey: "widgetAirQualityObservation"), at: date),
+           observation == nil || widgetObservation.observedAt > observation!.observedAt
         {
+            // A background refresh may have found a newer reading at the saved coordinates.
             observation = widgetObservation
         }
         let location = observation?.location ?? "Konum bekleniyor"
         let observedAt = observation.map { Date(timeIntervalSince1970: $0.observedAt) }
-        let fresh = observedAt.map { date.timeIntervalSince($0) <= maximumObservationAge } ?? false
-        let aqi = fresh ? observation?.aqi : nil
+        let aqi = observation?.aqi
         let status: String
         if let aqi {
             switch aqi {
@@ -82,7 +70,7 @@ struct Provider: AppIntentTimelineProvider {
             default: status = "Tehlikeli"
             }
         } else {
-            status = observedAt != nil ? "Veri eski" : "Veri yok"
+            status = "Veri yok"
         }
         return SimpleEntry(date: date, aqi: aqi, status: status, location: location,
                            observedAt: observedAt, configuration: configuration)
@@ -141,8 +129,10 @@ struct AeroGuardWidgetEntryView: View {
         case .accessoryRectangular:
             rectangularAccessory
         case .accessoryInline:
-            Label("AQI \(aqiText) · \(entry.status) · \(entry.location)",
+            Label("AQI \(aqiText) · \(entry.status) · \(timeText)",
                   systemImage: entry.aqi == nil ? "exclamationmark.circle" : "wind")
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
         case .systemMedium:
             mediumHome
         default:
@@ -164,8 +154,17 @@ struct AeroGuardWidgetEntryView: View {
                     .font(.caption2)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                Text(timeText)
+                    .font(.system(size: 8))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
             }
         }
+    }
+
+    private var timeText: String {
+        guard let observedAt = entry.observedAt else { return "—" }
+        return observedAt.formatted(.dateTime.day().month(.twoDigits).hour().minute())
     }
 
     private var rectangularAccessory: some View {
@@ -252,14 +251,9 @@ struct AeroGuardWidgetEntryView: View {
 
     @ViewBuilder
     private var observationTime: some View {
-        if let observedAt = entry.observedAt {
-            Text(observedAt, format: .dateTime.day().month(.twoDigits).hour().minute())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        } else {
-            Text("Ölçüm bekleniyor")
-                .lineLimit(1)
-        }
+        Text(entry.observedAt == nil ? "Ölçüm bekleniyor" : timeText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
     }
 }
 

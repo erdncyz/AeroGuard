@@ -65,7 +65,7 @@ struct Checks {
             await WidgetStationRefresher.refreshLastStation(defaults: defaults, apiToken: "test-key", now: now) { request in
                 expect(request.url?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "feed/@1", "Must fetch exact saved station")
                 expect(URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "test-key", "Missing token query")
-                expect(request.timeoutInterval == 10, "Network timeout must be bounded")
+                expect(request.timeoutInterval == 6, "Network timeout must be bounded")
                 expect(request.cachePolicy == .reloadIgnoringLocalCacheData, "Cached response could masquerade as fresh")
                 expect(request.value(forHTTPHeaderField: "Cache-Control") == "no-cache, no-store", "Must request fresh data")
                 return (payload(), response(request))
@@ -193,7 +193,95 @@ struct Checks {
             expect(defaults.dictionary(forKey: widgetKey) == nil, "Late response replaced newer app data")
             expect(defaults.dictionary(forKey: appKey)?["aqi"] as? Double == 77, "App measurement was overwritten")
         }
+        await additional()
         print("Widget refresh accuracy: \(count) scenarios passed")
+    }
+
+    static func geoFallback() async {
+        let defaults = storage()
+        let now = Date(timeIntervalSince1970: 1_796_432_400 + 4 * 3600)
+        let stale = "2026-12-05T04:00:00+03:00"
+        let newer = "2026-12-05T07:40:00+03:00"
+        var savedRecord = saved(time: 1_796_432_400, aqi: 30)
+        savedRecord["location"] = "Istanbul (Kagithane), Turkey"
+        savedRecord["latitude"] = 41.087733
+        savedRecord["longitude"] = 28.982773
+        defaults.set(savedRecord, forKey: appKey)
+        let stationBody: Data = payload(aqi: 30, timestamp: stale, name: "Istanbul (Kagithane), Turkey")
+        let geoBody: Data = payload(aqi: 55, id: 9, timestamp: newer, geo: [41.04, 29.0], name: "Istanbul (Besiktas), Turkey")
+        let cityBody: Data = payload(aqi: 12, id: 8, timestamp: stale, name: "Istanbul (Aksaray), Turkey")
+        final class Flags { var station = false; var geo = false; var city = false }
+        let flags = Flags()
+        let fetch: WidgetStationRefresher.Fetch = { request in
+            let path = request.url?.path ?? ""
+            if path.contains("@1") { flags.station = true; return (stationBody, response(request)) }
+            if path.contains("geo:") { flags.geo = true; return (geoBody, response(request)) }
+            flags.city = path.contains("Istanbul")
+            return (cityBody, response(request))
+        }
+        await WidgetStationRefresher.refreshLastStation(defaults: defaults, apiToken: "test-key", now: now, fetch: fetch)
+        expect(flags.station, "Saved station was not fetched")
+        expect(flags.geo, "Old station did not try the geo feed")
+        expect(flags.city, "Old station did not try the city feed")
+        let update = defaults.dictionary(forKey: widgetKey) ?? [:]
+        let aqi = update["aqi"] as? Double
+        let stationId = update["stationId"] as? Int
+        let location = update["location"] as? String
+        let observed = update["observedAt"] as? Double
+        let appStation = defaults.dictionary(forKey: appKey)?["stationId"] as? Int
+        expect(aqi == 55, "Newer geo measurement was not selected")
+        expect(stationId == 9, "Newer station id was lost")
+        expect(location == "Istanbul (Besiktas), Turkey", "Newer station name was lost")
+        expect(observed == 1_796_445_600, "Newer source time was shifted")
+        expect(appStation == 1, "App station selection was overwritten")
+        count += 1
+        print("PASS a station older than two hours yields to a newer geo or city measurement")
+    }
+
+    static func additional() async {
+        await run("iso offset is the true instant and time.v is ignored") {
+            let defaults = storage()
+            let instant = 1_796_432_400.0 // 2026-12-05 01:00 UTC == 04:00 +03
+            let now = Date(timeIntervalSince1970: instant + 30 * 60)
+            var requests = 0
+            await WidgetStationRefresher.refreshLastStation(defaults: defaults, apiToken: "test-key", now: now) { request in
+                requests += 1
+                return (payload(aqi: 30, time: ["iso": "2026-12-05T04:00:00+03:00", "s": "2026-12-05 04:00:00", "tz": "+03:00", "v": instant + 3 * 3600]), response(request))
+            }
+            expect(requests == 1, "A reading younger than two hours must not open the geo or city feed")
+            expect(defaults.dictionary(forKey: widgetKey)?["observedAt"] as? Double == instant, "Istanbul offset was applied twice or time.v was used")
+            expect(defaults.dictionary(forKey: widgetKey)?["aqi"] as? Double == 30, "Station AQI was dropped")
+        }
+
+        await geoFallback()
+
+        await run("an older geo or city feed cannot replace the saved station") {
+            let defaults = storage()
+            let now = Date(timeIntervalSince1970: 1_796_432_400 + 4 * 3600)
+            var savedRecord = saved(time: 1_796_432_400, aqi: 30)
+            savedRecord["location"] = "Istanbul (Kagithane), Turkey"
+            defaults.set(savedRecord, forKey: appKey)
+            await WidgetStationRefresher.refreshLastStation(defaults: defaults, apiToken: "test-key", now: now) { request in
+                let path = request.url?.path ?? ""
+                if path.contains("@1") {
+                    return (payload(aqi: 30, timestamp: "2026-12-05T04:00:00+03:00", name: "Istanbul (Kagithane), Turkey"), response(request))
+                }
+                return (payload(aqi: 90, id: 9, timestamp: "2026-12-05T03:00:00+03:00", name: "Older city"), response(request))
+            }
+            let update = defaults.dictionary(forKey: widgetKey)
+            expect(update?["aqi"] as? Double == 30, "Older fallback replaced the saved station")
+            expect(update?["stationId"] as? Int == 1, "Saved station id was replaced")
+        }
+
+        await run("network failure keeps the stored reading") {
+            let defaults = storage()
+            defaults.set(saved(time: 1_796_432_400, aqi: 30), forKey: widgetKey)
+            let previous = NSDictionary(dictionary: defaults.dictionary(forKey: widgetKey)!)
+            await WidgetStationRefresher.refreshLastStation(defaults: defaults, apiToken: "test-key", now: Date(timeIntervalSince1970: 1_796_432_400 + 4 * 3600)) { _ in
+                throw URLError(.timedOut)
+            }
+            expect(previous.isEqual(NSDictionary(dictionary: defaults.dictionary(forKey: widgetKey)!)), "A failed refresh blanked the stored reading")
+        }
     }
 }
 `;

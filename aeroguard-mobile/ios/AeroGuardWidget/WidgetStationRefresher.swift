@@ -6,8 +6,11 @@ import FoundationNetworking
 
 enum WidgetStationRefresher {
     typealias Fetch = (URLRequest) async throws -> (Data, URLResponse)
+    private static let requestTimeout: TimeInterval = 6
+    private static let staleStationAge: TimeInterval = 2 * 60 * 60
 
-    // The app owns the selected station. A widget refresh never acquires GPS or changes it.
+    // The app owns the selected station. A refresh uses that station's saved coordinates
+    // and never acquires GPS. It does not replace the app's own record.
     static func refreshLastStation(
         defaults: UserDefaults? = UserDefaults(suiteName: "group.com.aeroguardios.app"),
         apiToken: String? = Bundle.main.object(forInfoDictionaryKey: "WAQIAPIToken") as? String,
@@ -20,12 +23,68 @@ enum WidgetStationRefresher {
               let requestedID = positiveInteger(initial["stationId"])
         else { return }
 
-        var components = URLComponents(string: "https://api.waqi.info/feed/@\(requestedID)/")!
-        components.queryItems = [URLQueryItem(name: "token", value: token)]
-        guard let url = components.url else { return }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        let station = await loadFeed(path: "/feed/@\(requestedID)/", token: token, now: now, requireStationID: requestedID, fetch: fetch)
+        var chosen = station
+        if let station, now.timeIntervalSince(station.observedAt) > staleStationAge {
+            var options = [station]
+            if let latitude = finiteNumber(initial["latitude"]), let longitude = finiteNumber(initial["longitude"]),
+               (-90...90).contains(latitude), (-180...180).contains(longitude),
+               let geo = await loadFeed(
+                path: "/feed/geo:\(latitude);\(longitude)/",
+                token: token, now: now, requireStationID: nil, fetch: fetch
+               ) {
+                options.append(geo)
+            }
+            if let city = cityKeyword(initial["location"] as? String),
+               let cityReading = await loadFeed(path: "/feed/\(city)/", token: token, now: now, requireStationID: nil, fetch: fetch) {
+                options.append(cityReading)
+            }
+            chosen = options.max { lhs, rhs in
+                if lhs.observedAt != rhs.observedAt { return lhs.observedAt < rhs.observedAt }
+                return rhs.stationId == requestedID && lhs.stationId != requestedID
+            }
+        }
+        guard let chosen else { return }
 
+        // Re-read after networking: the app may have selected a different station or
+        // received a newer measurement while this request was in flight.
+        defaults.synchronize()
+        guard let current = defaults.dictionary(forKey: "currentAirQualityObservation"),
+              positiveInteger(current["stationId"]) == requestedID,
+              let currentTime = finiteNumber(current["observedAt"]),
+              chosen.observedAt.timeIntervalSince1970 >= currentTime
+        else { return }
+        if let previous = defaults.dictionary(forKey: "widgetAirQualityObservation"),
+           let previousTime = finiteNumber(previous["observedAt"]),
+           previousTime > chosen.observedAt.timeIntervalSince1970 { return }
+
+        let record: [String: Any] = [
+            "stationId": chosen.stationId,
+            "aqi": chosen.aqi,
+            "location": chosen.location,
+            "observedAt": chosen.observedAt.timeIntervalSince1970,
+            "latitude": chosen.latitude,
+            "longitude": chosen.longitude,
+        ]
+        // A separate record cannot clobber an app update between check and save.
+        defaults.set(record, forKey: "widgetAirQualityObservation")
+    }
+
+    private struct Reading {
+        let stationId: Int
+        let aqi: Double
+        let location: String
+        let observedAt: Date
+        let latitude: Double
+        let longitude: Double
+    }
+
+    private static func loadFeed(
+        path: String, token: String, now: Date, requireStationID: Int?, fetch: Fetch?
+    ) async -> Reading? {
+        guard let url = feedURL(path: path, token: token) else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
+        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         do {
             let result: (Data, URLResponse)
             if let fetch {
@@ -35,45 +94,42 @@ enum WidgetStationRefresher {
             }
             guard let response = result.1 as? HTTPURLResponse, (200..<300).contains(response.statusCode),
                   let envelope = try? JSONDecoder().decode(Envelope.self, from: result.0),
-                  envelope.status == "ok", envelope.data.idx == requestedID
-            else { return }
+                  envelope.status == "ok",
+                  requireStationID == nil || envelope.data.idx == requireStationID
+            else { return nil }
             let station = envelope.data
             let name = station.city.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, station.city.geo.count == 2,
                   (-90...90).contains(station.city.geo[0].value),
                   (-180...180).contains(station.city.geo[1].value),
-                  let observationDate = observationDate(station.time),
-                  observationDate.timeIntervalSince1970 > 0,
-                  observationDate.timeIntervalSince(now) <= 5 * 60
-            else { return }
-
-            // Re-read after networking: the app may have selected a different station or
-            // received a newer measurement while this request was in flight.
-            defaults.synchronize()
-            guard let current = defaults.dictionary(forKey: "currentAirQualityObservation"),
-                  positiveInteger(current["stationId"]) == requestedID,
-                  let currentTime = finiteNumber(current["observedAt"]),
-                  observationDate.timeIntervalSince1970 >= currentTime
-            else { return }
-            if let previous = defaults.dictionary(forKey: "widgetAirQualityObservation"),
-               positiveInteger(previous["stationId"]) == requestedID,
-               let previousTime = finiteNumber(previous["observedAt"]),
-               previousTime > observationDate.timeIntervalSince1970 { return }
-
-            let record: [String: Any] = [
-                "stationId": requestedID,
-                "aqi": station.aqi.value,
-                "location": name,
-                "observedAt": observationDate.timeIntervalSince1970,
-                "latitude": station.city.geo[0].value,
-                "longitude": station.city.geo[1].value,
-            ]
-            // A separate atomic record cannot clobber an app update between check and save.
-            // The provider also checks station ID and time when choosing between records.
-            defaults.set(record, forKey: "widgetAirQualityObservation")
+                  let observedAt = observationDate(station.time),
+                  observedAt.timeIntervalSince1970 > 0,
+                  observedAt.timeIntervalSince(now) <= 5 * 60
+            else { return nil }
+            return Reading(stationId: station.idx, aqi: station.aqi.value, location: name,
+                           observedAt: observedAt, latitude: station.city.geo[0].value, longitude: station.city.geo[1].value)
         } catch {
-            // Keep the original measurement and its original age on network/parse failure.
+            return nil
         }
+    }
+
+    private static func feedURL(path: String, token: String) -> URL? {
+        // WAQI treats ':' and ';' as part of the feed path. Encoding them hides the geo feed.
+        let allowed = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: ":;"))
+        guard let encodedPath = path.addingPercentEncoding(withAllowedCharacters: allowed),
+              var components = URLComponents(string: "https://api.waqi.info" + encodedPath)
+        else { return nil }
+        components.queryItems = [URLQueryItem(name: "token", value: token)]
+        return components.url
+    }
+
+    /// "Istanbul (Kagithane), Turkey" -> "Istanbul". The city feed is only a fallback.
+    private static func cityKeyword(_ location: String?) -> String? {
+        guard let location else { return nil }
+        let head = location.split(whereSeparator: { $0 == "," || $0 == "(" }).first
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+        guard head.count >= 2, !head.contains("/") else { return nil }
+        return head
     }
 
     private struct Envelope: Decodable {
@@ -185,10 +241,13 @@ enum WidgetStationRefresher {
                 normalized = String(timestamp.dropLast(suffix.count)) + String(suffix.prefix(3)) + ":" + String(suffix.suffix(2))
             }
         }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: normalized) { return date }
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.date(from: normalized)
+        // WAQI's `time.v` is the station clock read as UTC, three hours ahead of Istanbul's real instant.
+        // `time.iso` and `time.s` + `time.tz` are the source of truth and are not shifted again.
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: normalized) { return date }
+        let basic = ISO8601DateFormatter()
+        basic.formatOptions = [.withInternetDateTime]
+        return basic.date(from: normalized)
     }
 }

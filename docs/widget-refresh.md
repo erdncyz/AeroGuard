@@ -1,10 +1,12 @@
 # Widget güncellemesi ve kilit ekranı
 
-Widget artık iOS bir zaman çizelgesi istediğinde, uygulamada en son kullanılan istasyonun WAQI verisini kendisi sorgular. Uygulamanın açık olması gerekmez. İlk kullanımda uygulama açılmalı ve geçerli bir istasyon ölçümü alınmalıdır. Widget arka planda yeni GPS konumu belirlemez; başka bir yere geçildiğinde uygulama açılarak konum yenilenmelidir.
+Widget, iOS bir zaman çizelgesi istediğinde kayıtlı istasyonun WAQI verisini kendisi sorgular. Uygulamanın açık olması gerekmez. İlk kullanımda uygulama açılmalı ve geçerli bir istasyon ölçümü alınmalıdır. Widget arka planda yeni GPS konumu belirlemez; kayıtlı koordinatı kullanır.
 
-Yaklaşık 30 dakika sonrası için yenileme talebi verilir. Gerçek çalışma zamanını iOS; görünürlük, pil ve sistem bütçesine göre belirler. Her 30 dakikada kesin yenileme veya saniyelik canlı veri vaat edilmez. [Apple: Widget güncellemeleri](https://developer.apple.com/documentation/widgetkit/keeping-a-widget-up-to-date).
+Kayıtlı istasyonun ölçümü yaklaşık 2 saatten eskiyse, aynı koordinatın geo akışı ve şehir akışı da sorulur. En yeni gerçek ölçüm zamanı gösterilir. Aynı yaşta birden fazla sonuç varsa kayıtlı istasyon kalır. Sayı uydurulmaz.
 
-Uygulama yeni ölçüm aldığında widget zaman çizelgelerinin yenilenmesini de ister. İstasyonun kaynak ölçüm saati korunur. İnternet/API hatasında eski verinin tarihi değiştirilmez; 3 saatten eski ölçüm güncel AQI olarak gösterilmez. Arka plan yanıtları ayrı kayda yazılır; farklı istasyonun veya daha eski bir ölçümün uygulamanın seçimini ezmesi engellenir.
+Yaklaşık 20 dakika sonrası için yenileme talebi verilir. Gerçek çalışma zamanını iOS; görünürlük, pil ve sistem bütçesine göre belirler. [Apple: Widget güncellemeleri](https://developer.apple.com/documentation/widgetkit/keeping-a-widget-up-to-date).
+
+İstasyonun kaynak ölçüm saati korunur. `time.iso` ve `time.s` + `time.tz` gerçek andır. WAQI `time.v` alanı istasyon saatini UTC gibi taşıdığı için kullanılmaz; İstanbul için bu alan gerçek andan 3 saat ileridedir. Eski bir ölçümün AQI değeri gizlenmez ve “Veri eski” yazılmaz. Ölçüm zamanı yanında görünür. Hiç ölçüm yoksa “Veri yok” gösterilir. Ağ hatasında kayıtlı ölçüm ve saati olduğu gibi kalır.
 
 ## Kilit ekranına ekleme
 
@@ -22,6 +24,6 @@ Ana ekrandaki küçük ve orta boyutlar da desteklenmeye devam eder. Yerleşik W
 npm --prefix aeroguard-mobile run test:data
 ```
 
-Kontroller geçti: GPS köprüsü, birincil istasyon köprüsü ve gerçek widget sağlayıcısının veri/zaman çizelgesi testleri; ayrıca gerçek Swift yenileme koduyla **11 kontrollü API senaryosu**. Bunlar sıfır/eksik/eski ölçüm ayrımını, zaman çizelgesi yenilemesini, ayrı istasyon kayıtlarının karışmamasını ve ağ hatalarını sınar. Yeni görünümler, yapılandırma, rehber ve yenileme servisi iOS 18.6 hedefiyle SDK tip kontrolünden geçti. Gerçek cihazdaki kilit ekranı yerleşimi ve iOS'un fiilî yenileme zamanlaması ayrıca doğrulanmalıdır.
+Kontroller, kayıtlı ölçümün yaşından bağımsız olarak AQI sayısının göründüğünü, hiç kayıt yoksa “Veri yok” kaldığını ve 2 saatten eski istasyonda daha yeni geo/şehir ölçümünün seçildiğini sınar. Ağ hatası kayıtlı sayıyı silmez. Gerçek cihazdaki kilit ekranı yerleşimi ve iOS'un fiilî yenileme zamanlaması ayrıca doğrulanmalıdır.
 
 Uygulama, açık olan sitede `airQualityData` köprüsü varsa onu kullanır. Yayınlanmış sitede bu köprü yoksa, konum isteğinden gelen ilk istasyon yanıtını aynı kayda yazar; arama ve yakın istasyon yanıtları widget kaydını değiştirmez. Yeni web sürümü yayınlandığında resmi köprü geçerlidir. Widget'ın kendi WAQI yenilemesi ancak bu kayıt yazıldıktan sonra çalışır.
